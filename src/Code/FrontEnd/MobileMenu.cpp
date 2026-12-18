@@ -3328,29 +3328,51 @@ public:
                     else if (selectedItem != (int)(curItemOffset + 0.15f))
                         selectedItem = (int)(curItemOffset + 0.15f);
                 }
-                else if (totalOffset < 0.1f && OS_TimeMS() - timeClicked < 200 &&
-                         gMobileMenu.pointerCoords[lastDevice].y > 320.0f)
+                else if (totalOffset < 0.1f && OS_TimeMS() - timeClicked < 350)
                 {
-                    float x = gMobileMenu.pointerCoords[lastDevice].x;
-                    if (x < 120.0f)
-                        selectedItem -= 2;
-                    else if (x < 240.0f)
+                    if (!isPauseScreen && !Menu_IsPlayingGame(true) && gMobileMenu.IsMainMenuScreen())
                     {
-                        selectedItem--;
-                        selectOnScroll = true;
+                        // Main menu touch targets follow the new vertical button stack.
+                        CVector2D touch = ScreenToMenu(gMobileMenu.pointerCoords[lastDevice]);
+                        const float buttonLeft = 28.0f;
+                        const float buttonRight = 335.0f;
+                        const float firstButtonY = 176.0f;
+                        const float buttonStep = 58.0f;
+                        if (touch.x >= buttonLeft && touch.x <= buttonRight)
+                        {
+                            int touchedItem = (int)((touch.y - firstButtonY) / buttonStep);
+                            if (touch.y >= firstButtonY && touchedItem >= 0 && touchedItem < (int)items.n())
+                            {
+                                selectedItem = touchedItem;
+                                items[selectedItem].selected();
+                                PlaySelectSound();
+                                return;
+                            }
+                        }
                     }
-                    else if (x > 520.0f)
-                        selectedItem += 2;
-                    else if (x > 400.0f)
+                    else if (gMobileMenu.pointerCoords[lastDevice].y > 320.0f)
                     {
-                        selectedItem++;
-                        selectOnScroll = true;
-                    }
-                    else
-                    {
-                        items[selectedItem].selected();
-                        PlaySelectSound();
-                        return;
+                        float x = gMobileMenu.pointerCoords[lastDevice].x;
+                        if (x < 120.0f)
+                            selectedItem -= 2;
+                        else if (x < 240.0f)
+                        {
+                            selectedItem--;
+                            selectOnScroll = true;
+                        }
+                        else if (x > 520.0f)
+                            selectedItem += 2;
+                        else if (x > 400.0f)
+                        {
+                            selectedItem++;
+                            selectOnScroll = true;
+                        }
+                        else
+                        {
+                            items[selectedItem].selected();
+                            PlaySelectSound();
+                            return;
+                        }
                     }
                 }
             }
@@ -3523,6 +3545,58 @@ public:
                            CVector2D(lr.x - 5.0f, atY), vecUVul, vecUVlr);
         }
 
+        const bool useLeftMainMenu = !isPauseScreen && !Menu_IsPlayingGame(true) &&
+                                     gMobileMenu.IsMainMenuScreen() && !gMobileMenu.InitializedForSignOut;
+        if (useLeftMainMenu)
+        {
+            // Left-aligned, compact dark menu panel. Coordinates use the game's 640x480 menu space.
+            const CVector2D panelUL(18.0f, 118.0f);
+            const CVector2D panelLR(356.0f, 438.0f);
+            CRGBA panel[4] = {
+                CRGBA(5, 12, 24, 232), CRGBA(8, 20, 38, 232),
+                CRGBA(4, 10, 21, 232), CRGBA(6, 15, 29, 232)
+            };
+            DrawQuad(panelUL, panelLR, panel);
+
+            CRGBA accent[4] = {
+                CRGBA(35, 132, 255, 255), CRGBA(35, 132, 255, 255),
+                CRGBA(18, 83, 190, 255), CRGBA(18, 83, 190, 255)
+            };
+            DrawQuad(CVector2D(panelUL.x, panelUL.y), CVector2D(panelUL.x + 4.0f, panelLR.y), accent);
+
+            for (int i = 0; i < items.n(); i++)
+            {
+                const float top = 176.0f + i * 58.0f;
+                const bool selected = i == selectedItem;
+                CRGBA button[4];
+                if (selected)
+                {
+                    button[0] = CRGBA(24, 92, 174, 245);
+                    button[1] = CRGBA(20, 75, 145, 245);
+                    button[2] = CRGBA(13, 53, 105, 245);
+                    button[3] = CRGBA(18, 70, 132, 245);
+                }
+                else
+                {
+                    button[0] = CRGBA(17, 31, 49, 220);
+                    button[1] = CRGBA(13, 25, 41, 220);
+                    button[2] = CRGBA(10, 20, 34, 220);
+                    button[3] = CRGBA(14, 27, 44, 220);
+                }
+                DrawQuad(CVector2D(36.0f, top), CVector2D(338.0f, top + 46.0f), button);
+
+                if (selected)
+                    DrawQuad(CVector2D(36.0f, top), CVector2D(40.0f, top + 46.0f), accent);
+
+                DrawSprite(items[i].itemTex, selected ? CRGBA(255, 255, 255, 255) : CRGBA(165, 185, 210, 235),
+                           CVector2D(53.0f, top + 12.0f), CVector2D(75.0f, top + 34.0f), false);
+                DrawText(items[i].text, TA_Left, 0,
+                         selected ? CRGBA(255, 255, 255, 255) : CRGBA(205, 218, 235, 255),
+                         false, CVector2D(91.0f, top + 10.0f), CVector2D(230.0f, 28.0f), false);
+            }
+        }
+        else
+        {
         for (int i = 0; i < items.n(); i++)
         {
             float relOffset = i - curItemOffset;
@@ -3614,6 +3688,7 @@ public:
                 DrawText(items[i].text, TA_Center, 0, CRGBA(240, 240, 240, fadeAmt * 255.0f), false,
                          CVector2D(0.0f, fY), CVector2D(MENU_WIDTH, 27.0f), false);
             }
+        }
         }
 
         if (Menu_IsPlayingGame(true) || gMobileMenu.InitializedForSignOut)
