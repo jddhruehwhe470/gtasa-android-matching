@@ -68,6 +68,11 @@
 #define MENU_SCREEN_MARGIN 12.5f  // the right-hand buttons' distance from the screen's right edge
 #define NUM_CHAR_ARTWORKS 8  // the menu_char%d textures
 #define CHAR_ART_COUNTDOWN 5.0f  // each artwork's time on screen, at the countdown's rate
+// the dark list layout of the main menu: buttons on the left, in menu coordinates
+#define LIST_BTN_W 290.0f
+#define LIST_BTN_H 46.0f
+#define LIST_BTN_GAP 12.0f
+#define LIST_MARGIN_X 34.0f
 
 // defined in other units (MobileMenuImpl.cpp, GameState.cpp, the OS_AND service glue, ...); where the original
 // declared them is unconfirmed
@@ -3152,6 +3157,8 @@ protected:
     int selectedItem;
     float curItemOffset;
     bool selectOnScroll;
+    bool leftLayout;   // the dark list on the left (the menus outside the game); the pause menu keeps the old bar
+    int pressedItem;   // the list item the pointer went down on, -1 for none
 
 public:
     struct MenuItem
@@ -3213,6 +3220,8 @@ protected:
         selectedItem = 0;
         curItemOffset = 0.0f;
         selectOnScroll = false;
+        leftLayout = !Menu_IsPlayingGame(true) || gMobileMenu.InitializedForSignOut;
+        pressedItem = -1;
     }
 
     virtual ~FlowScreen()
@@ -3253,6 +3262,181 @@ protected:
         }
     }
 
+    // ---- the dark list layout ----
+    // a solid quad, the colours in an array of its own (the quad's alpha is multiplied by the screen's opacity)
+    void ListQuad(CVector2D ul, CVector2D lr, int r, int g, int b, int a)
+    {
+        CRGBA cols[4] = {CRGBA(r, g, b, a), CRGBA(r, g, b, a), CRGBA(r, g, b, a), CRGBA(r, g, b, a)};
+        DrawQuad(ul, lr, cols);
+    }
+
+    float ListLeft() { return ScreenToMenu(CVector2D(0.0f, 0.0f)).x + LIST_MARGIN_X; }
+
+    float ListTop()
+    {
+        int count = (int)items.n();
+        float total = count * LIST_BTN_H + (count > 0 ? count - 1 : 0) * LIST_BTN_GAP;
+        return (MENU_HEIGHT - total) * 0.5f + 12.0f;
+    }
+
+    int ListHit(CVector2D point)
+    {
+        int count = (int)items.n();
+        float x = ListLeft();
+        float top = ListTop();
+        for (int i = 0; i < count; i++)
+        {
+            float y = top + i * (LIST_BTN_H + LIST_BTN_GAP);
+            if (VectorInBox(point, CVector2D(x, y), CVector2D(x + LIST_BTN_W, y + LIST_BTN_H)))
+                return i;
+        }
+        return -1;
+    }
+
+    void UpdateList(float deltaTime)
+    {
+        int count = (int)items.n();
+        int startSelect = selectedItem;
+
+        if (count > 0)
+        {
+            if (UpPressed() || LeftPressed())
+            {
+                selectOnScroll = false;
+                selectedItem--;
+                if (selectedItem < 0)
+                {
+                    selectedItem = 0;
+                    PlayErrorSound();
+                }
+            }
+            if (DownPressed() || RightPressed())
+            {
+                selectOnScroll = false;
+                selectedItem++;
+                if (selectedItem >= count)
+                {
+                    selectedItem = count - 1;
+                    PlayErrorSound();
+                }
+            }
+
+            if (SelectPressed() && gMobileMenu.GetOpacity() >= 1.0f)
+            {
+                items[selectedItem].selected();
+                PlaySelectSound();
+                return;
+            }
+        }
+
+        if (hasBack && BackPressed() && gMobileMenu.GetOpacity() >= 1.0f)
+        {
+            OnBack();
+            PlayBackSound();
+            return;
+        }
+
+        if (gMobileMenu.pointerMode && count > 0)
+        {
+            CVector2D point = gMobileMenu.pointerCoords[lastDevice];
+            int hit = ListHit(point);
+            if (gMobileMenu.pointerState[lastDevice] == OSPS_ButtonPressed)
+            {
+                pressedItem = hit;
+                if (hit >= 0)
+                    selectedItem = hit;
+            }
+            else if (gMobileMenu.pointerState[lastDevice] == OSPS_ButtonDown)
+            {
+                if (hit >= 0 && hit == pressedItem)
+                    selectedItem = hit;
+            }
+            else if (gMobileMenu.pointerState[lastDevice] == OSPS_ButtonReleased)
+            {
+                int pressed = pressedItem;
+                pressedItem = -1;
+                if (pressed >= 0 && hit == pressed && gMobileMenu.GetOpacity() >= 1.0f)
+                {
+                    selectedItem = hit;
+                    items[hit].selected();
+                    PlaySelectSound();
+                    return;
+                }
+            }
+        }
+
+        if (selectedItem > count - 1)
+            selectedItem = count - 1;
+        if (selectedItem < 0)
+            selectedItem = 0;
+
+        if (startSelect != selectedItem)
+            PlayNavSound();
+
+        curItemOffset = selectedItem;
+        MenuScreen::Update(deltaTime);
+        TextureDatabaseRuntime::UpdateStreaming(deltaTime, true);
+    }
+
+    void RenderList(int stackPos)
+    {
+        int count = (int)items.n();
+        float edgeL = ScreenToMenu(CVector2D(0.0f, 0.0f)).x;
+        float left = ListLeft();
+        float top = ListTop();
+
+        // the dark panel, fading out to the right
+        {
+            CRGBA panel[4] = {
+                CRGBA(0, 0, 0, 225),
+                CRGBA(0, 0, 0, 0),
+                CRGBA(0, 0, 0, 225),
+                CRGBA(0, 0, 0, 0),
+            };
+            DrawQuad(CVector2D(edgeL, 0.0f), CVector2D(left + LIST_BTN_W + 110.0f, MENU_HEIGHT), panel);
+        }
+
+        if (presentsTex)
+            DrawSprite(presentsTex, CRGBA(255, 255, 255, 255), CVector2D(left, top - 46.0f),
+                       CVector2D(left + 180.0f, top - 34.0f), stackPos > 0);
+
+        for (int i = 0; i < count; i++)
+        {
+            bool selected = i == selectedItem;
+            float y = top + i * (LIST_BTN_H + LIST_BTN_GAP);
+            CVector2D ul(left, y);
+            CVector2D lr(left + LIST_BTN_W, y + LIST_BTN_H);
+
+            // the button, with a thin light edge
+            ListQuad(ul + CVector2D(-1.0f, -1.0f), lr + CVector2D(1.0f, 1.0f), 255, 255, 255, selected ? 90 : 30);
+            if (selected)
+                ListQuad(ul, lr, 40, 44, 58, 240);
+            else
+                ListQuad(ul, lr, 14, 16, 22, 215);
+
+            // the accent bar of the chosen button
+            if (selected)
+                ListQuad(ul, CVector2D(ul.x + 4.0f, lr.y), 70, 150, 255, 255);
+
+            float textX = left + 18.0f;
+            if (items[i].itemTex)
+            {
+                float iconSize = 28.0f;
+                CVector2D iconUL(left + 14.0f, y + (LIST_BTN_H - iconSize) * 0.5f);
+                DrawSprite(items[i].itemTex, CRGBA(255, 255, 255, selected ? 255 : 150), iconUL,
+                           iconUL + CVector2D(iconSize, iconSize), false);
+                textX = left + 54.0f;
+            }
+
+            DrawText(items[i].text, TA_Left, 0,
+                     selected ? CRGBA(255, 255, 255, 255) : CRGBA(190, 190, 195, 255), false,
+                     CVector2D(textX, y + (LIST_BTN_H - 27.0f) * 0.5f), CVector2D(LIST_BTN_W - (textX - left) - 8.0f, 27.0f),
+                     false);
+        }
+
+        MenuScreen::Render(stackPos);
+    }
+
     virtual bool IsFlowScreen() { return true; }
 
 public:
@@ -3260,6 +3444,11 @@ public:
     virtual bool IsPauseScreen() { return isPauseScreen; }
     virtual void Update(float deltaTime)
     {
+        if (leftLayout)
+        {
+            UpdateList(deltaTime);
+            return;
+        }
         bool IsControllerUser;
         int startSelect = selectedItem;
 
@@ -3328,51 +3517,29 @@ public:
                     else if (selectedItem != (int)(curItemOffset + 0.15f))
                         selectedItem = (int)(curItemOffset + 0.15f);
                 }
-                else if (totalOffset < 0.1f && OS_TimeMS() - timeClicked < 350)
+                else if (totalOffset < 0.1f && OS_TimeMS() - timeClicked < 200 &&
+                         gMobileMenu.pointerCoords[lastDevice].y > 320.0f)
                 {
-                    if (!isPauseScreen && !Menu_IsPlayingGame(true) && gMobileMenu.IsMainMenuScreen())
+                    float x = gMobileMenu.pointerCoords[lastDevice].x;
+                    if (x < 120.0f)
+                        selectedItem -= 2;
+                    else if (x < 240.0f)
                     {
-                        // Main menu touch targets follow the new vertical button stack.
-                        CVector2D touch = ScreenToMenu(gMobileMenu.pointerCoords[lastDevice]);
-                        const float buttonLeft = 28.0f;
-                        const float buttonRight = 335.0f;
-                        const float firstButtonY = 176.0f;
-                        const float buttonStep = 58.0f;
-                        if (touch.x >= buttonLeft && touch.x <= buttonRight)
-                        {
-                            int touchedItem = (int)((touch.y - firstButtonY) / buttonStep);
-                            if (touch.y >= firstButtonY && touchedItem >= 0 && touchedItem < (int)items.n())
-                            {
-                                selectedItem = touchedItem;
-                                items[selectedItem].selected();
-                                PlaySelectSound();
-                                return;
-                            }
-                        }
+                        selectedItem--;
+                        selectOnScroll = true;
                     }
-                    else if (gMobileMenu.pointerCoords[lastDevice].y > 320.0f)
+                    else if (x > 520.0f)
+                        selectedItem += 2;
+                    else if (x > 400.0f)
                     {
-                        float x = gMobileMenu.pointerCoords[lastDevice].x;
-                        if (x < 120.0f)
-                            selectedItem -= 2;
-                        else if (x < 240.0f)
-                        {
-                            selectedItem--;
-                            selectOnScroll = true;
-                        }
-                        else if (x > 520.0f)
-                            selectedItem += 2;
-                        else if (x > 400.0f)
-                        {
-                            selectedItem++;
-                            selectOnScroll = true;
-                        }
-                        else
-                        {
-                            items[selectedItem].selected();
-                            PlaySelectSound();
-                            return;
-                        }
+                        selectedItem++;
+                        selectOnScroll = true;
+                    }
+                    else
+                    {
+                        items[selectedItem].selected();
+                        PlaySelectSound();
+                        return;
                     }
                 }
             }
@@ -3441,6 +3608,11 @@ public:
     }
     virtual void Render(int stackPos)
     {
+        if (leftLayout)
+        {
+            RenderList(stackPos);
+            return;
+        }
         const CVector2D circleCenter(MENU_HALF_WIDTH, -700.0f);
         static const float circleInnerRadius = 1050.0f;
         static const float circleOuterRadius = 1130.0f;
@@ -3545,58 +3717,6 @@ public:
                            CVector2D(lr.x - 5.0f, atY), vecUVul, vecUVlr);
         }
 
-        const bool useLeftMainMenu = !isPauseScreen && !Menu_IsPlayingGame(true) &&
-                                     gMobileMenu.IsMainMenuScreen() && !gMobileMenu.InitializedForSignOut;
-        if (useLeftMainMenu)
-        {
-            // Left-aligned, compact dark menu panel. Coordinates use the game's 640x480 menu space.
-            const CVector2D panelUL(18.0f, 118.0f);
-            const CVector2D panelLR(356.0f, 438.0f);
-            CRGBA panel[4] = {
-                CRGBA(5, 12, 24, 232), CRGBA(8, 20, 38, 232),
-                CRGBA(4, 10, 21, 232), CRGBA(6, 15, 29, 232)
-            };
-            DrawQuad(panelUL, panelLR, panel);
-
-            CRGBA accent[4] = {
-                CRGBA(35, 132, 255, 255), CRGBA(35, 132, 255, 255),
-                CRGBA(18, 83, 190, 255), CRGBA(18, 83, 190, 255)
-            };
-            DrawQuad(CVector2D(panelUL.x, panelUL.y), CVector2D(panelUL.x + 4.0f, panelLR.y), accent);
-
-            for (int i = 0; i < items.n(); i++)
-            {
-                const float top = 176.0f + i * 58.0f;
-                const bool selected = i == selectedItem;
-                CRGBA button[4];
-                if (selected)
-                {
-                    button[0] = CRGBA(24, 92, 174, 245);
-                    button[1] = CRGBA(20, 75, 145, 245);
-                    button[2] = CRGBA(13, 53, 105, 245);
-                    button[3] = CRGBA(18, 70, 132, 245);
-                }
-                else
-                {
-                    button[0] = CRGBA(17, 31, 49, 220);
-                    button[1] = CRGBA(13, 25, 41, 220);
-                    button[2] = CRGBA(10, 20, 34, 220);
-                    button[3] = CRGBA(14, 27, 44, 220);
-                }
-                DrawQuad(CVector2D(36.0f, top), CVector2D(338.0f, top + 46.0f), button);
-
-                if (selected)
-                    DrawQuad(CVector2D(36.0f, top), CVector2D(40.0f, top + 46.0f), accent);
-
-                DrawSprite(items[i].itemTex, selected ? CRGBA(255, 255, 255, 255) : CRGBA(165, 185, 210, 235),
-                           CVector2D(53.0f, top + 12.0f), CVector2D(75.0f, top + 34.0f), false);
-                DrawText(items[i].text, TA_Left, 0,
-                         selected ? CRGBA(255, 255, 255, 255) : CRGBA(205, 218, 235, 255),
-                         false, CVector2D(91.0f, top + 10.0f), CVector2D(230.0f, 28.0f), false);
-            }
-        }
-        else
-        {
         for (int i = 0; i < items.n(); i++)
         {
             float relOffset = i - curItemOffset;
@@ -3688,7 +3808,6 @@ public:
                 DrawText(items[i].text, TA_Center, 0, CRGBA(240, 240, 240, fadeAmt * 255.0f), false,
                          CVector2D(0.0f, fY), CVector2D(MENU_WIDTH, 27.0f), false);
             }
-        }
         }
 
         if (Menu_IsPlayingGame(true) || gMobileMenu.InitializedForSignOut)
@@ -4037,6 +4156,16 @@ void MobileMenu::Render()
         float blackAmt = MIN(startDistance * 35.0f, 1.0f) * MIN(endDistance * 25.0f, 1.0f);
         DrawSprite(bgTex, CRGBA(blackAmt * 50.0f, blackAmt * 50.0f, blackAmt * 50.0f, 255), CVector2D(0.0f, 0.0f),
                    CVector2D(RsGlobal.screenWidth, RsGlobal.screenHeight), bgCurCoords, bgCurCoords + bgUVSize);
+
+        // dark tint over the animated background, for contrast with the text
+        CRGBA darkTint[4] = {
+            CRGBA(6, 8, 14, 150),
+            CRGBA(6, 8, 14, 150),
+            CRGBA(6, 8, 14, 150),
+            CRGBA(6, 8, 14, 150),
+        };
+        DrawQuad(CVector2D(0.0f, 0.0f), CVector2D(RsGlobal.screenWidth, RsGlobal.screenHeight), darkTint);
+
         DrawQuad(CVector2D(0.0f, 0.0f), CVector2D(RsGlobal.screenWidth, RsGlobal.screenHeight), FadeToBlack);
     }
 
